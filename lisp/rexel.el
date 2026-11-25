@@ -560,7 +560,8 @@ An error is shown as a message, unless it says that the session is gone."
 (defun rexel--connect (host callback)
   "Call CALLBACK with a ready connection to HOST, opening one if needed.
 HOST is a (LABEL . ENDPOINTS) pair as `rexel--hosts' returns them."
-  (let* ((endpoints (cdr host))
+  (let* ((label (car host))
+         (endpoints (cdr host))
          (conn (seq-find (lambda (c) (equal (rexel--conn-endpoints c) endpoints))
                          rexel--conns)))
     (cond
@@ -568,6 +569,8 @@ HOST is a (LABEL . ENDPOINTS) pair as `rexel--hosts' returns them."
            (rexel--conn-client-id conn))
       (funcall callback conn))
      (conn
+      (when label
+        (message "rexel: connecting to %s..." label))
       (push callback (rexel--conn-on-ready conn))
       ;; Unless opening, or open and not yet welcomed.
       (unless (process-live-p (websocket-conn (rexel--conn-ws conn)))
@@ -577,8 +580,11 @@ HOST is a (LABEL . ENDPOINTS) pair as `rexel--hosts' returns them."
       (unless (seq-some (lambda (e) (or (rexel--network-endpoint-p e) (file-exists-p e)))
                         endpoints)
         (user-error "Rex server socket %s does not exist" (car endpoints)))
-      (setq conn (rexel--make-conn :endpoints endpoints :host (car host)
+      (setq conn (rexel--make-conn :endpoints endpoints :host label
                                    :on-ready (list callback)))
+      ;; The name lookup in the dial can block.
+      (when label
+        (message "rexel: connecting to %s..." label))
       (rexel--dial conn)
       (push conn rexel--conns)))))
 
@@ -678,7 +684,9 @@ Return non-nil if there were any."
              (let ((client (alist-get 'client msg)))
                (setf (rexel--conn-client-id conn) (or (alist-get 'id client) t)
                      (rexel--conn-token conn) (alist-get 'reconnect_token client))
-               (when (rexel--conn-delay conn)
+               (if (not (rexel--conn-delay conn))
+                   (when-let* ((host (rexel--conn-host conn)))
+                     (message "rexel: connected to %s" host))
                  (setf (rexel--conn-delay conn) nil)
                  (message "rexel: %s to %s"
                           (if (alist-get 'resumed client)
