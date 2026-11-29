@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- The hosts Rex knows are offered again.  `rex hosts list --json` nests
+  each host under `host`, and none was found.
+
 ## [0.6.0] — 2026-11-17
 
 ### Added

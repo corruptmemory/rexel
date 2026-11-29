@@ -268,6 +268,21 @@
                          (rexel--hosts))))
       (delete-file local))))
 
+(ert-deftest rexel-test-hosts-nested ()
+  ;; `rex hosts list --json' as Rex 0.1.0-snapshot.2714 prints it.
+  (cl-letf (((symbol-function 'rexel--socket-live-p) #'ignore)
+            ((symbol-function 'rexel--rex-json)
+             (lambda (&rest args)
+               (unless (equal (car args) "server")
+                 '((home . ((label . "") (this_machine . t)))
+                   (hosts . [((host . ((id . "host:1") (label . "studio")
+                                       (endpoints . ["studio.ts.net"])))
+                              (from . "home") (held))])
+                   (warnings . [])))))
+            (rexel-hosts nil))
+    (should (equal '(("studio" "https://studio.ts.net" "https://studio.ts.net:7297"))
+                   (rexel--hosts)))))
+
 (ert-deftest rexel-test-normalize-endpoint ()
   (pcase-dolist (`(,address ,endpoint)
                  '(("unix:///tmp/a%20b.sock" "/tmp/a b.sock")
