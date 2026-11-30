@@ -151,6 +151,13 @@ running."
                  (const :tag "Keep the block running" keep)
                  (const :tag "Ask" ask)))
 
+(defcustom rexel-undoable-close t
+  "Whether `rexel-undo-close' can reopen a block closed from Emacs.
+The server then keeps a closed block's program running for about a minute,
+out of every tab, so that the close can be undone.
+With nil a close ends the program immediately."
+  :type 'boolean)
+
 (defcustom rexel-destroy-empty-sessions t
   "Whether a session is destroyed when its last block closes.
 This holds for the sessions rexel is attached to, whatever closes the
@@ -229,13 +236,16 @@ blocks, see `rexel--view-numbers'.
 
 PENDING maps a request ID to the callback for its response.
 CLOSING are the IDs of the blocks whose `block.close' is unanswered.
+HELD has a (BLOCK-ID . SESSION-ID) for each block closed so that
+`rexel-undo-close' can reopen it, until its `block_closed' event.  The
+server lists none of them in `session.list_blocks'.
 BUSY has a session's ID once for each unanswered request of
 `rexel--busy-request' naming it.
 
 TRAMP is the TRAMP prefix of the remote directory the server was last
 used for, see `rexel--connect-directory'."
   ws endpoints endpoint untried host client-id token timer delay attaching
-  closing busy tramp
+  closing held busy tramp
   (next-id 0)
   (pending (make-hash-table :test #'equal))
   (sessions nil)
@@ -720,6 +730,7 @@ reading until `rexel-attach' reuses them."
   (setf (rexel--conn-refresh-timers conn) nil
         (rexel--conn-client-id conn) nil
         (rexel--conn-closing conn) nil
+        (rexel--conn-held conn) nil
         (rexel--conn-busy conn) nil)
   (clrhash (rexel--conn-pending conn))
   (rexel--fail-transfers conn)
@@ -752,6 +763,7 @@ attached to its sessions for a minute.  A connection being written to is left
 to drop, as the frame would wait behind that write.  The tunnel blocks of the
 port forwards are closed first: the server keeps those of a client that left."
   (ignore-errors (rexel--forwards-leave))
+  (ignore-errors (rexel--destroy-held-sessions))
   (dolist (conn rexel--conns)
     (ignore-errors
       (let* ((ws (rexel--conn-ws conn))
@@ -774,6 +786,28 @@ port forwards are closed first: the server keeps those of a client that left."
 
 (add-hook 'kill-emacs-hook #'rexel--leave-servers)
 
+(defun rexel--destroy-held-sessions ()
+  "Destroy the empty sessions kept for `rexel-undo-close', for an exiting Emacs.
+The server lets their blocks go once Emacs leaves, and no event would destroy
+them then.  Wait up to `rexel--exit-timeout' seconds for the server's answers."
+  (when rexel-destroy-empty-sessions
+    (let ((end (+ (float-time) rexel--exit-timeout))
+          (asked nil))
+      (dolist (conn rexel--conns)
+        (when-let* (((rexel--ready-p conn))
+                    (sids (delete-dups (mapcar #'cdr (rexel--conn-held conn)))))
+          (setf (rexel--conn-held conn) nil)
+          (dolist (sid sids)
+            (rexel--destroy-if-empty conn sid))
+          (push conn asked)))
+      (while (and (seq-some (lambda (conn)
+                              (and (rexel--ready-p conn)
+                                   (not (hash-table-empty-p
+                                         (rexel--conn-pending conn)))))
+                            asked)
+                  (< (float-time) end))
+        (accept-process-output nil 0.05)))))
+
 (defun rexel--on-event (conn event)
   "Handle EVENT received on CONN.
 Handlers must tolerate events that arrive before the `session.attach'
@@ -786,6 +820,9 @@ response or repeat a change the view already has."
               (inner-payload (alist-get 'payload inner)))
          (pcase (alist-get 'type inner)
            ("block_closed"
+            (setf (rexel--conn-held conn)
+                  (assoc-delete-all (alist-get 'block_id inner-payload)
+                                    (rexel--conn-held conn)))
             (when-let* ((buf (gethash (alist-get 'block_id inner-payload)
                                       (rexel--conn-blocks conn))))
               (rexel--discard-buffer buf))
@@ -1446,17 +1483,21 @@ Without a focused terminal block, pop to VIEW's first terminal block."
         (alist-get sid (rexel--conn-sessions conn) nil t #'equal) nil
         (alist-get sid (rexel--conn-revisions conn) nil t #'equal) nil
         (alist-get sid (rexel--conn-numbers conn) nil t #'equal) nil
-        (rexel--conn-attaching conn) (delete sid (rexel--conn-attaching conn)))
+        (rexel--conn-attaching conn) (delete sid (rexel--conn-attaching conn))
+        (rexel--conn-held conn) (seq-remove (lambda (held) (equal sid (cdr held)))
+                                            (rexel--conn-held conn)))
   (mapc #'rexel--discard-buffer (rexel--session-buffers sid)))
 
 (defun rexel--destroy-if-empty (conn sid)
   "Destroy session SID on CONN if it is attached and holds no block.
-A session with a block buffer on CONN holds one, and the server's
-`session.list_blocks' also has the blocks outside of every tab.
-A session with a request of `rexel--busy-request' unanswered stays."
+A session with a block buffer on CONN holds one, and so does one with a
+block `rexel-undo-close' can reopen; the server's `session.list_blocks'
+also has the blocks outside of every tab.  A session with a request of
+`rexel--busy-request' unanswered stays."
   (cl-flet ((unused-p ()
               (and (assoc sid (rexel--conn-sessions conn))
                    (not (member sid (rexel--conn-attaching conn)))
+                   (not (rassoc sid (rexel--conn-held conn)))
                    (not (seq-some
                          (lambda (buf)
                            (eq (buffer-local-value 'rexel--conn buf) conn))
@@ -1676,15 +1717,24 @@ buffer, as `kill-buffer-query-functions' expects."
       (push rexel--session-id rexel--kill-declined))
     (not keep-buffer)))
 
+(defvar rexel--undo-conn nil
+  "The connection of the last close `rexel-undo-close' can undo.")
+
 (defun rexel--close-block (conn sid bid)
   "Close block BID of session SID on CONN, ending its program.
 Until the answer no view makes a buffer for the block, and after it none
-older than the close does."
+older than the close does.  With `rexel-undoable-close' the server keeps
+the block for `rexel-undo-close'."
   (push bid (rexel--conn-closing conn))
+  (when rexel-undoable-close
+    (push (cons bid sid) (rexel--conn-held conn))
+    (setq rexel--undo-conn conn))
   (cl-flet ((answered (result err)
               (setf (rexel--conn-closing conn)
                     (delete bid (rexel--conn-closing conn)))
               (when err
+                (setf (rexel--conn-held conn)
+                      (assoc-delete-all bid (rexel--conn-held conn)))
                 (message "rexel: block.close: %s" err))
               (when-let* ((revision (alist-get 'revision result))
                           ((assoc sid (rexel--conn-sessions conn))))
@@ -1693,7 +1743,8 @@ older than the close does."
                                nil nil #'equal)))))
     (condition-case err
         (rexel--request
-         conn "block.close" `((session_id . ,sid) (block_id . ,bid))
+         conn "block.close" `((session_id . ,sid) (block_id . ,bid)
+                              ,@(when rexel-undoable-close '((undoable . t))))
          (lambda (result err)
            (answered result (and err (rexel--error-string err)))))
       (error (answered nil (error-message-string err))))))
@@ -3104,6 +3155,32 @@ empty shows its focused block alone."
   (when (yes-or-no-p (format "Close Rex block %s? " (buffer-name)))
     (rexel--close-block rexel--conn rexel--session-id rexel--block-id)))
 
+(defun rexel-undo-close ()
+  "Reopen the block closed last from Emacs and show it.
+The server keeps a closed block for about a minute, see `rexel-undoable-close'.
+The block is taken from the server of the last close, else from the current
+block's, and each call reopens the one closed before on that server."
+  (interactive)
+  (let ((conn (seq-find #'rexel--ready-p (list rexel--undo-conn rexel--conn))))
+    (unless conn
+      (user-error "No Rex block to reopen"))
+    (rexel--request
+     conn "client.undo_close" nil
+     (lambda (result err)
+       (cond
+        ((equal (alist-get 'code err) "not_found")
+         (message "rexel: no closed block to reopen"))
+        (err (message "rexel: client.undo_close: %s" (rexel--error-string err)))
+        (t
+         (let ((bid (alist-get 'block_id result)))
+           (setf (rexel--conn-held conn)
+                 (assoc-delete-all bid (rexel--conn-held conn)))
+           (rexel--with-session
+            conn (alist-get 'session_id result)
+            (lambda (_view)
+              (unless (rexel--pop-to-block conn bid)
+                (message "rexel: the Rex block is gone")))))))))))
+
 
 ;;; Block mode
 
@@ -3124,6 +3201,7 @@ empty shows its focused block alone."
                      ("u" . rexel-upload-file)
                      ("f" . rexel-port-forward)
                      ("x" . rexel-close-block)
+                     ("/" . rexel-undo-close)
                      ("d" . rexel-detach)))
       (define-key map (kbd key) command)
       (define-key map (kbd (concat "C-" key)) command))
@@ -3155,6 +3233,7 @@ Each key is also bound with Control.")
     ["Sync Layout" rexel-sync-layout
      :help "Lay out the tab's blocks in windows as Rex shows them"]
     ["Close Block" rexel-close-block :help "End the block's program"]
+    ["Undo Close" rexel-undo-close :help "Reopen the block closed last"]
     "--"
     ["Attach to Session..." rexel-attach]
     ["New Session..." rexel-new-session]

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `rexel-undo-close` (`C-c C-r /`) reopens the block closed last, from
+  a killed buffer or `rexel-close-block`, with its program and
+  scrollback.  The server keeps a closed block for about a minute, and
+  its program runs on meanwhile; `rexel-undoable-close` set to `nil`
+  ends it at once.
+
 ### Changed
 - Requires Rex 0.1.0-preview.25 or later, for its API revision 24.  On
   macOS rexel finds `rex` inside `/Applications/Rex.app`.

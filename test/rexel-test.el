@@ -3078,7 +3078,8 @@ takes the views to apply and then the IDs of the blocks."
 The requests of its fake connection collect in SENT."
   (declare (indent 2))
   `(rexel-test--with-fake-conn ,sent
-     (let ((,buf (generate-new-buffer "rexel-test-block")))
+     (let ((,buf (generate-new-buffer "rexel-test-block"))
+           (rexel--undo-conn nil))
        (with-current-buffer ,buf
          (setq rexel--session-id "k" rexel--block-id "block:00000k")
          (add-hook 'kill-buffer-query-functions #'rexel--kill-buffer-query nil t)
@@ -3095,7 +3096,7 @@ The requests of its fake connection collect in SENT."
     (let ((conn rexel--conn))
       (kill-buffer buf)
       (should-not (buffer-live-p buf))
-      (should (equal '((session_id . "k") (block_id . "block:00000k"))
+      (should (equal '((session_id . "k") (block_id . "block:00000k") (undoable . t))
                      (alist-get 'payload (rexel-test--find "block.close" sent))))
       (should (equal '("block:00000k") (rexel--conn-closing conn)))
       (cl-letf (((symbol-function 'rexel--ensure-block-buffer)
@@ -3108,6 +3109,135 @@ The requests of its fake connection collect in SENT."
         ;; A view from before the close is too old to apply.
         (rexel--apply-view conn "k" `((revision . 5)
                                       ,@(rexel-test--view "block:00000k")))))))
+
+(ert-deftest rexel-test-close-block-undoable ()
+  "A close is undoable with `rexel-undoable-close', and its block held."
+  (rexel-test--with-block-buffer sent buf
+    (let ((conn rexel--conn)
+          (rexel-undoable-close nil))
+      (kill-buffer buf)
+      (should (equal '((session_id . "k") (block_id . "block:00000k"))
+                     (alist-get 'payload (rexel-test--find "block.close" sent))))
+      (should-not (rexel--conn-held conn))
+      (should-not rexel--undo-conn)))
+  (rexel-test--with-block-buffer sent buf
+    (let ((conn rexel--conn))
+      (kill-buffer buf)
+      (should (equal '(("block:00000k" . "k")) (rexel--conn-held conn)))
+      (should (eq conn rexel--undo-conn))
+      ;; A refused close holds nothing.
+      (cl-letf (((symbol-function 'message) #'ignore))
+        (rexel-test--respond conn (rexel-test--find "block.close" sent) nil
+                             '((code . "conflict") (message . "busy"))))
+      (should-not (rexel--conn-held conn)))))
+
+(ert-deftest rexel-test-held-block-keeps-session ()
+  "A session with a held block is not destroyed until the block is let go."
+  (rexel-test--with-block-buffer sent buf
+    (let ((conn rexel--conn))
+      (kill-buffer buf)
+      (rexel-test--respond conn (car sent) '((revision . 2)))
+      (setq sent nil)
+      ;; Another block of the session closes while this one is held.
+      (rexel--on-event conn (rexel-test--block-closed "k" "block:00000x"))
+      (should-not sent)
+      (rexel--on-event conn (rexel-test--block-closed "k" "block:00000k"))
+      (should-not (rexel--conn-held conn))
+      (should (equal "session.list_blocks" (alist-get 'method (car sent))))))
+  ;; Forgetting the session or losing the connection lets the blocks go.
+  (dolist (forget (list (lambda (conn) (rexel--forget-session conn "k"))
+                        (lambda (conn)
+                          (let ((rexel--conns (list conn)))
+                            (cl-letf (((symbol-function 'message) #'ignore))
+                              (rexel--on-control-close conn))
+                            (cancel-timer (rexel--conn-timer conn))))))
+    (rexel-test--with-block-buffer sent buf
+      (let ((conn rexel--conn))
+        (kill-buffer buf)
+        (funcall forget conn)
+        (should-not (rexel--conn-held conn))))))
+
+(ert-deftest rexel-test-exit-destroys-held-sessions ()
+  "An exiting Emacs destroys the empty sessions kept for an undo."
+  (rexel-test--with-block-buffer sent buf
+    (let* ((conn rexel--conn)
+           (rexel--conns (list conn))
+           (rexel--exit-timeout 0))
+      (kill-buffer buf)
+      (rexel-test--respond conn (car sent) '((revision . 2)))
+      (rexel--destroy-held-sessions)
+      (should-not (rexel--conn-held conn))
+      (should (equal "session.list_blocks" (alist-get 'method (car sent))))
+      (rexel-test--respond conn (car sent) '((blocks . [])))
+      (should (equal '((session_id . "k"))
+                     (alist-get 'payload (rexel-test--find "session.destroy" sent))))))
+  ;; With `rexel-destroy-empty-sessions' nil they stay.
+  (rexel-test--with-block-buffer sent buf
+    (let* ((conn rexel--conn)
+           (rexel--conns (list conn))
+           (rexel-destroy-empty-sessions nil))
+      (kill-buffer buf)
+      (setq sent nil)
+      (rexel--destroy-held-sessions)
+      (should-not sent))))
+
+(ert-deftest rexel-test-undo-close ()
+  "`rexel-undo-close' reopens on the connection of the last close and shows the block."
+  (rexel-test--with-block-buffer sent buf
+    (let* ((conn rexel--conn)
+           (rexel--undo-conn conn)
+           (made nil)
+           (shown nil)
+           (messages nil))
+      (cl-letf (((symbol-function 'rexel--ensure-block-buffer)
+                 (lambda (conn _sid bid)
+                   (push bid made)
+                   (puthash bid buf (rexel--conn-blocks conn))))
+                ((symbol-function 'pop-to-buffer)
+                 (lambda (buffer &rest _) (push buffer shown) buffer))
+                ((symbol-function 'message)
+                 (lambda (&rest args) (push (apply #'format args) messages))))
+        (with-temp-buffer
+          (rexel-undo-close))
+        (should (equal "client.undo_close" (alist-get 'method (car sent))))
+        (should-not (assq 'payload (car sent)))
+        (rexel-test--respond conn (car sent) nil
+                             '((code . "not_found") (message . "nothing to undo")))
+        (should (equal '("rexel: no closed block to reopen") messages))
+        (setf (rexel--conn-held conn) '(("block:00000k" . "k")))
+        (rexel-undo-close)
+        (rexel-test--respond conn (car sent)
+                             '((session_id . "k") (window_id . "window:1")
+                               (block_id . "block:00000k")))
+        (should-not (rexel--conn-held conn))
+        (should (equal "session.view" (alist-get 'method (car sent))))
+        (rexel-test--respond conn (car sent) (rexel-test--view "block:00000k"))
+        (should (member "block:00000k" made))
+        (should (equal (list buf) shown))
+        ;; A session not attached is attached first.
+        (rexel-undo-close)
+        (rexel-test--respond conn (car sent)
+                             '((session_id . "other") (block_id . "block:00000o")))
+        (should (equal '((session_id . "other")) (alist-get 'payload (car sent))))
+        (should (equal "session.attach" (alist-get 'method (car sent))))))))
+
+(ert-deftest rexel-test-undo-close-connection ()
+  "The connection of the last close is used, else the current block's."
+  (rexel-test--with-fake-conn _sent
+    (let* ((closed (rexel--make-conn :endpoints (list "closed") :client-id t))
+           (rexel--undo-conn closed)
+           (asked nil))
+      (cl-letf (((symbol-function 'rexel--send)
+                 (lambda (conn object)
+                   (push (cons conn (alist-get 'method object)) asked))))
+        (rexel-undo-close)
+        (setf (rexel--conn-client-id closed) nil)
+        (rexel-undo-close)
+        (should (equal `((,rexel--conn . "client.undo_close")
+                         (,closed . "client.undo_close"))
+                       asked))
+        (setq rexel--conn nil)
+        (should-error (rexel-undo-close) :type 'user-error)))))
 
 (ert-deftest rexel-test-kill-buffer-refused-close-shows-block-again ()
   "A block the server refuses to close gets a buffer from the next view."

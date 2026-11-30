@@ -196,10 +196,18 @@ asks each time.  This holds for every kill, also one by
 whole session and leaves it running.  Exiting Emacs closes no block: the
 sessions keep running, and the server takes Emacs off them at once.
 
+=C-c C-r /= (=rexel-undo-close=) reopens the block closed last, from a
+killed buffer or =C-c C-r x=, with its program and scrollback, and shows
+it.  Called again, it reopens the one closed before.  The server keeps a
+closed block for about a minute, out of every tab, and its program runs on
+meanwhile.  With =rexel-undoable-close= set to =nil= a close ends the
+program at once.
+
 An attached session whose last block closes is destroyed, whatever closes
 the block: a killed buffer, =C-c C-r x=, a shell that exits, or another Rex
-client.  With =rexel-destroy-empty-sessions= set to =nil= it stays on the
-server, empty.
+client.  A block =rexel-undo-close= can still reopen keeps its session
+while Emacs runs.  With =rexel-destroy-empty-sessions= set to =nil= the
+session stays on the server, empty.
 
 * In place of ghostel's commands
 
@@ -303,17 +311,18 @@ In a block buffer =C-c C-r= (=rexel-prefix-key=) prefixes:
 | ~f~        | ~rexel-port-forward~, see [[*Forwarding ports][Forwarding ports]]     |
 | ~F~        | ~rexel-port-forward-reverse~                 |
 | ~x~        | ~rexel-close-block~, ends the program        |
+| ~/~        | ~rexel-undo-close~, reopens a closed block   |
 | ~d~        | ~rexel-detach~, keeps the session running    |
 
 Each key works with Control held too: =C-c C-r C-d= detaches like
-=C-c C-r d=.  Some terminals send no Control variant of ~2~, ~3~, ~=~, ~$~ or
-~RET~, and send the one of ~F~ as that of ~f~.
+=C-c C-r d=.  Some terminals send no Control variant of ~2~, ~3~, ~=~, ~$~,
+~/~ or ~RET~, and send the one of ~F~ as that of ~f~.
 
 A split or tab's shell starts in the directory of the current block's
 shell.
 
 The map is =rexel-prefix-map=.  Bound globally, as in the [[*Quick start][Quick start]],
-its ~a~, ~n~ and ~=~ work in any buffer and ~u~ in Dired, where it sends the
+its ~a~, ~n~, ~=~ and ~/~ work in any buffer and ~u~ in Dired, where it sends the
 marked files to a block buffer you pick; the other commands need a block
 buffer.  Modes that bind =C-c C-r= themselves, such as Org, Python and
 Magit, keep it.  To move the prefix in block buffers, customize
@@ -608,6 +617,7 @@ the blocks of a session that is detached or destroyed (=kill-buffer-hook=).
 | =rexel-session-label-function=        | =nil=                      | Rewrites the label given to =rexel-new-session=              |
 | =rexel-buffer-name-function=          | =rexel-buffer-name-by-tab= | Names a block buffer, see [[*Sessions][Sessions]]                           |
 | =rexel-kill-buffer-action=            | =close=                    | What killing a block buffer does: =close=, =keep= or =ask=   |
+| =rexel-undoable-close=                | =t=                        | Let =rexel-undo-close= reopen a block for a minute           |
 | =rexel-destroy-empty-sessions=        | =t=                        | Destroy a session when its last block closes                 |
 | =rexel-port-forward-new-ports=        | =message=                  | A block's new port: =message=, =t= to forward it or =nil=    |
 | =rexel-port-forward-when-port-closes= | =remember=                 | A forward whose port closed: =remember=, =close= or =keep=   |

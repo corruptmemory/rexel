@@ -297,7 +297,7 @@
     {"wait": "until", "pred": "(rexel-elate-forward f-b)"},
     {"eval": "(rexel-elate-send (format \"pkill -f serve.py; echo k-$((6*7))\\n\"))"},
     {"wait": "until", "pred": "(rexel-elate-has \"^k-42$\")"},
-    {"eval": "(kill-buffer (rexel-elate-block))"},
+    {"eval": "(let ((rexel-undoable-close nil)) (kill-buffer (rexel-elate-block)))", "comment": "a block closed undoably keeps its session for about a minute"},
     {"assert": {"eval": "(null rexel--forwards)"}},
     {"wait": "until", "pred": "(not (rexel-elate-on-server-p))"},
 
