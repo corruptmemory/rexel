@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-11-30
+
 ### Added
 - `rexel-undo-close` (`C-c C-r /`) reopens the block closed last, from
   a killed buffer or `rexel-close-block`, with its program and
@@ -22,12 +24,19 @@ All notable changes to this project will be documented in this file.
   `rexel` and the project commands use the server at the directory's
   `ssh://` address.  The block buffers of a server at an `ssh://`
   address follow their shells' directories under its `/ssh:` prefix.
+- A Rex menu in block buffers, with the commands of the prefix map.
 
 ### Changed
 - Requires Rex 0.1.0-preview.25 or later, for its API revision 24.  On
   macOS rexel finds `rex` inside `/Applications/Rex.app`.
 - `rexel-autostart-server` defaults to `t`, as Rex starts a missing
   server without asking.
+- Connecting to a server on another machine says so in the echo area,
+  and again once connected.  A server that did not answer showed
+  nothing until each of its addresses had timed out.
+- With consult-ghostel installed, `consult-rexel` and
+  `consult-rexel-project` offer its new terminal after the new Rex tabs
+  and sessions.  It came first.
 
 ### Fixed
 - The servers `rex hosts list` names are offered again; with Rex
