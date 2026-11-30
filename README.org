@@ -28,7 +28,7 @@ same session at the same time.
 
 * Quick start
 
-You need a Rex server (on macOS the Rex Beta app includes one) and, from
+You need a Rex server (on macOS the Rex app includes one) and, from
 MELPA, ghostel and websocket.  Rexel itself is not on MELPA yet; on Emacs
 30 and later:
 
@@ -80,12 +80,12 @@ The rest of this document covers each part in detail.
 
 * Requirements
 
-- Rex 0.1.0-preview.20 or later, for macOS, Linux or FreeBSD.  On macOS it
-  comes with the Rex Beta app, which need not run; rexel looks for
+- Rex 0.1.0-preview.25 or later, for macOS, Linux or FreeBSD.  On macOS it
+  comes with the Rex app, which need not run; rexel looks for
   =rexel-program= on =exec-path=, then for the copy inside the app.  The app
   does not put =rex= on =PATH=; for use in a shell, symlink it:
   #+begin_src sh
-  ln -s "/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex" /usr/local/bin/rex
+  ln -s "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex" /usr/local/bin/rex
   #+end_src
 - A Rex server.  =M-x rexel-start-server= runs =rex server start= on this
   machine.  With no server known, rexel offers to do that; set

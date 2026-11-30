@@ -197,7 +197,7 @@ A write gets this long plus the time its size takes; see
 (defconst rexel--version (package-get-version)
   "This package's version, sent in the hello.")
 
-(defconst rexel--api-revision 16
+(defconst rexel--api-revision 24
   "Control API revision this client speaks.")
 
 (cl-defstruct (rexel--conn (:constructor rexel--make-conn))
@@ -260,7 +260,7 @@ used for, see `rexel--connect-directory'."
   "Return the path of `rexel-program' or of the macOS app's copy, or nil."
   (or (executable-find rexel-program)
       (executable-find
-       "/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")))
+       "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")))
 
 (defun rexel--rex-json (&rest args)
   "Return the parsed JSON output of `rexel-program' run with ARGS, or nil."
@@ -332,9 +332,10 @@ socket accepts connections.  Hosts without a usable address are left out."
          (mine (mapcar (lambda (h)
                          (cons (car h) (rexel--endpoints (ensure-list (cdr h)))))
                        rexel-hosts))
-         (hosts (mapcar (lambda (h)
-                          (cons (alist-get 'label h)
-                                (rexel--endpoints (alist-get 'endpoints h))))
+         (hosts (mapcar (lambda (entry)
+                          (let ((h (alist-get 'host entry)))
+                            (cons (alist-get 'label h)
+                                  (rexel--endpoints (alist-get 'endpoints h)))))
                         (alist-get 'hosts (rexel--rex-json "hosts" "list" "--json")))))
     (append (and (rexel--socket-live-p local) (list (list nil local)))
             (seq-filter (lambda (h) (and (stringp (car h)) (cdr h)))

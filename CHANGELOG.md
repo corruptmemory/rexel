@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Requires Rex 0.1.0-preview.25 or later, for its API revision 24.  On
+  macOS rexel finds `rex` inside `/Applications/Rex.app`.
+
+### Fixed
+- The servers `rex hosts list` names are offered again; with Rex
+  0.1.0-preview.25 none were.
+
 ## [0.6.0] — 2026-11-17
 
 ### Added

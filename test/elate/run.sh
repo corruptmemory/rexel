@@ -23,7 +23,7 @@ shift $((OPTIND - 1))
 [ $# -gt 0 ] || set -- "$here"/matrix/*.json
 
 rex=${REX:-$(command -v rex)}
-[ -n "$rex" ] || rex="/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+[ -n "$rex" ] || rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 
 export REXEL_ELATE_LABEL="rexel-elate-$$"
 
