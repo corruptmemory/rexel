@@ -188,6 +188,13 @@ it, asking for its label with a prefix argument.  On this machine's server
 the shell starts in =default-directory=, elsewhere in the home directory.
 =rexel-session-label-function= rewrites the label of every new session.
 
+=C-c C-r m= (=rexel-move-tab=) moves the current block's tab, its programs
+running, to another session on the same server, and attaches that session
+if it was not.  The tab's buffers stay in their windows and take the
+session's name, and their port forwards go along.  A name that is no
+session's label creates a session with it.  A session the move leaves
+empty is destroyed, as one whose last block closes.
+
 Killing a block buffer closes its block and ends the program in it, after
 a confirmation when the block runs a command.  With
 =rexel-kill-buffer-action= set to =keep= the block keeps running, and =ask=
@@ -303,6 +310,7 @@ In a block buffer =C-c C-r= (=rexel-prefix-key=) prefixes:
 | arrow keys | split to that side, e.g. ~rexel-split-left~  |
 | ~RET~      | ~rexel-split~, below or right, where it fits |
 | ~c~        | ~rexel-new-tab~                              |
+| ~m~        | ~rexel-move-tab~, to another session         |
 | ~a~        | ~rexel-attach~                               |
 | ~n~        | ~rexel-new-session~                          |
 | ~=~        | ~rexel-sync-layout~, see [[*Layout and size][Layout and size]]       |
@@ -315,8 +323,9 @@ In a block buffer =C-c C-r= (=rexel-prefix-key=) prefixes:
 | ~d~        | ~rexel-detach~, keeps the session running    |
 
 Each key works with Control held too: =C-c C-r C-d= detaches like
-=C-c C-r d=.  Some terminals send no Control variant of ~2~, ~3~, ~=~, ~$~,
-~/~ or ~RET~, and send the one of ~F~ as that of ~f~.
+=C-c C-r d=.  =C-c C-r C-m= is =C-c C-r RET=.  Some terminals send no
+Control variant of ~2~, ~3~, ~=~, ~$~, ~/~ or ~RET~, and send the one of ~F~
+as that of ~f~.
 
 A split or tab's shell starts in the directory of the current block's
 shell.

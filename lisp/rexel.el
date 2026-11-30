@@ -239,13 +239,15 @@ CLOSING are the IDs of the blocks whose `block.close' is unanswered.
 HELD has a (BLOCK-ID . SESSION-ID) for each block closed so that
 `rexel-undo-close' can reopen it, until its `block_closed' event.  The
 server lists none of them in `session.list_blocks'.
+MOVING has a (BLOCK-ID . SESSION-ID) for each block whose tab
+`session.transfer_window' moves to that session, until its answer.
 BUSY has a session's ID once for each unanswered request of
 `rexel--busy-request' naming it.
 
 TRAMP is the TRAMP prefix of the remote directory the server was last
 used for, see `rexel--connect-directory'."
   ws endpoints endpoint untried host client-id token timer delay attaching
-  closing held busy tramp
+  closing held moving busy tramp
   (next-id 0)
   (pending (make-hash-table :test #'equal))
   (sessions nil)
@@ -732,6 +734,11 @@ reading until `rexel-attach' reuses them."
         (rexel--conn-closing conn) nil
         (rexel--conn-held conn) nil
         (rexel--conn-busy conn) nil)
+  ;; The answer of a move went with the connection.  The view of whichever
+  ;; session has a block streams its closed buffer again.
+  (pcase-dolist (`(,bid . ,target) (cl-shiftf (rexel--conn-moving conn) nil))
+    (when-let* ((buf (rexel--stale-block-buffer bid)))
+      (setf (buffer-local-value 'rexel--session-id buf) target)))
   (clrhash (rexel--conn-pending conn))
   (rexel--fail-transfers conn)
   (if (rexel--conn-sessions conn)
@@ -824,7 +831,8 @@ response or repeat a change the view already has."
                   (assoc-delete-all (alist-get 'block_id inner-payload)
                                     (rexel--conn-held conn)))
             (when-let* ((buf (gethash (alist-get 'block_id inner-payload)
-                                      (rexel--conn-blocks conn))))
+                                      (rexel--conn-blocks conn)))
+                        ((equal sid (buffer-local-value 'rexel--session-id buf))))
               (rexel--discard-buffer buf))
             (rexel--forward-block-closed conn (alist-get 'block_id inner-payload))
             (when rexel-destroy-empty-sessions
@@ -1530,7 +1538,8 @@ also has the blocks outside of every tab.  A session with a request of
 (defun rexel--apply-view (conn sid view)
   "Make CONN's block buffers for session SID match VIEW.
 Responses can arrive out of order, so a VIEW older than the one
-already applied is ignored."
+already applied is ignored.  A block being closed gets no buffer, and
+one being moved neither gets nor loses one."
   (let ((revision (alist-get 'revision view))
         (applied (alist-get sid (rexel--conn-revisions conn) nil nil #'equal)))
     (unless (and applied revision (< revision applied))
@@ -1543,16 +1552,17 @@ already applied is ignored."
         (setf (alist-get sid (rexel--conn-sessions conn) nil nil #'equal)
               (alist-get 'label view))
         (pcase-dolist (`(,bid . ,_) names)
-          (unless (member bid (rexel--conn-closing conn))
+          (unless (or (member bid (rexel--conn-closing conn))
+                      (assoc bid (rexel--conn-moving conn)))
             (rexel--ensure-block-buffer conn sid bid)))
         (dolist (buf (rexel--session-buffers sid))
           (with-current-buffer buf
-            (if (assoc rexel--block-id names)
-                (progn
-                  (setq rexel--owner (rexel--view-block-owner
-                                      view rexel--block-id))
-                  (force-mode-line-update))
-              (rexel--discard-buffer buf))))
+            (cond ((assoc rexel--block-id names)
+                   (setq rexel--owner (rexel--view-block-owner
+                                       view rexel--block-id))
+                   (force-mode-line-update))
+                  ((not (assoc rexel--block-id (rexel--conn-moving conn)))
+                   (rexel--discard-buffer buf)))))
         ;; Buffers that trade names: the first pass frees the names the
         ;; second one gives.
         (dotimes (_ 2)
@@ -1821,6 +1831,7 @@ Typing while a write is unanswered probes the block's connections."
     (when (and (rexel--ready-p rexel--conn)
                (not (eq rexel--out-inflight rexel--conn))
                (not (member rexel--session-id (rexel--conn-attaching rexel--conn)))
+               (not (assoc rexel--block-id (rexel--conn-moving rexel--conn)))
                (> (length rexel--out-pending) 0))
       (let ((data rexel--out-pending)
             (conn rexel--conn))
@@ -2293,7 +2304,8 @@ the latest requested size follows when it completes.  The size applies
 once this client owns the block, when the server reports it in the stream."
   (with-current-buffer buf
     (unless (or (eq rexel--size-inflight rexel--conn)
-                (member rexel--session-id (rexel--conn-attaching rexel--conn)))
+                (member rexel--session-id (rexel--conn-attaching rexel--conn))
+                (assoc rexel--block-id (rexel--conn-moving rexel--conn)))
       (let* ((conn rexel--conn)
              (sid rexel--session-id)
              (bid rexel--block-id)
@@ -3044,6 +3056,135 @@ A tab is what the Rex API calls a window."
     (rexel--block-directory
      (lambda (dir) (rexel--open-tab conn sid dir label)))))
 
+(defun rexel--session-choices (sessions)
+  "Return (NAME . ID) for SESSIONS, entries of a `session.list' answer.
+NAME is a session's label, followed by the end of its ID when another
+session has the same label."
+  (let ((labels (mapcar (lambda (s) (alist-get 'label s)) sessions)))
+    (mapcar (lambda (s)
+              (let ((label (alist-get 'label s))
+                    (id (alist-get 'session_id s)))
+                (cons (if (< 1 (seq-count (lambda (l) (equal l label)) labels))
+                          (format "%s <%s>" label (substring id -6))
+                        label)
+                      id)))
+            sessions)))
+
+(defun rexel-move-tab ()
+  "Move the current block's tab to another session on its server.
+Its programs keep running, and its buffers stay and are named after the
+session, which is attached if it was not.  A name that is no session's
+label creates a session with that label, which
+`rexel-session-label-function' may change."
+  (interactive)
+  (rexel--ensure-block-buffer-context)
+  (let ((conn rexel--conn)
+        (sid rexel--session-id)
+        (bid rexel--block-id))
+    (rexel--request
+     conn "session.list" nil
+     (lambda (result err)
+       (if err
+           (message "rexel: session.list: %s" (rexel--error-string err))
+         (let* ((all (alist-get 'sessions result))
+                (choices (rexel--session-choices
+                          (seq-remove (lambda (s) (equal (alist-get 'session_id s) sid))
+                                      all))))
+           (rexel--prompt-later
+            (lambda ()
+              (let* ((name (completing-read "Move tab to Rex session: " choices))
+                     (target (cdr (assoc name choices)))
+                     (same (seq-filter (lambda (s) (equal (alist-get 'label s) name))
+                                       all)))
+                (cond
+                 (target (rexel--move-tab conn sid bid target))
+                 ((string-empty-p name) (message "rexel: no session given"))
+                 (same (message (if (cdr same)
+                                    "rexel: several Rex sessions are labelled %s"
+                                  "rexel: the tab is in Rex session %s")
+                                name))
+                 (t (rexel--create-empty-session
+                     conn (if rexel-session-label-function
+                              (funcall rexel-session-label-function name)
+                            name)
+                     (lambda (target)
+                       (rexel--move-tab conn sid bid target t))))))))))))))
+
+(defun rexel--create-empty-session (conn label callback)
+  "Create a session without tabs labelled LABEL on CONN.
+Call CALLBACK with its ID.  An empty LABEL is left to the server."
+  (rexel--request
+   conn "session.create"
+   (unless (member label '(nil "")) `((label . ,label)))
+   (lambda (result err)
+     (if err
+         (message "rexel: session.create: %s" (rexel--error-string err))
+       (funcall callback (alist-get 'session_id result))))))
+
+(defun rexel--move-tab (conn sid bid target &optional created)
+  "Move the tab of block BID in session SID on CONN to session TARGET.
+CONN attaches to TARGET first, so that the blocks come over owned by it.
+The buffers of the tab's blocks stop streaming until the answer, and
+then stream again from TARGET.  TARGET is destroyed if the move fails
+and CREATED says it was made for the move."
+  (rexel--with-session
+   conn target
+   (lambda (_view)
+     (rexel--with-view
+      conn sid
+      (lambda (view)
+        (if-let* ((tab (rexel--block-tab view bid)))
+            (let* ((bids (mapcar (lambda (entry) (alist-get 'block_id (car entry)))
+                                 (rexel--tab-terminal-blocks tab)))
+                   (bufs (seq-filter #'buffer-live-p
+                                     (mapcar (lambda (b)
+                                               (gethash b (rexel--conn-blocks conn)))
+                                             bids))))
+              (setf (rexel--conn-moving conn)
+                    (append (mapcar (lambda (b) (cons b target)) bids)
+                            (rexel--conn-moving conn)))
+              ;; The server ends the streams.  Out of the table, a block's
+              ;; `block_closed' in SID leaves its buffer, and the next view
+              ;; that lists the block streams the closed buffer again.
+              (dolist (buf bufs)
+                (with-current-buffer buf
+                  (remhash rexel--block-id (rexel--conn-blocks conn))
+                  (rexel--close-stream)))
+              (rexel--busy-request
+               conn target "session.transfer_window"
+               `((session_id . ,sid) (window_id . ,(alist-get 'window_id tab))
+                 (to_session_id . ,target) (focus . t))
+               (lambda (result err)
+                 (setf (rexel--conn-moving conn)
+                       (seq-remove (lambda (m) (member (car m) bids))
+                                   (rexel--conn-moving conn)))
+                 (if err
+                     (progn
+                       (message "rexel: session.transfer_window: %s"
+                                (rexel--error-string err))
+                       (when created
+                         (rexel--session-request conn target "session.destroy" #'ignore))
+                       (rexel--schedule-view-refresh conn sid))
+                   ;; Views older than the move are not applied.
+                   (pcase-dolist (`(,s . ,revision)
+                                  `((,sid . ,(alist-get 'revision result))
+                                    (,target . ,(alist-get 'to_revision result))))
+                     (when (and revision (assoc s (rexel--conn-sessions conn)))
+                       (cl-callf (lambda (applied) (max revision (or applied 0)))
+                           (alist-get s (rexel--conn-revisions conn) nil nil #'equal))))
+                   (dolist (buf bufs)
+                     (when (buffer-live-p buf)
+                       (with-current-buffer buf
+                         (setq rexel--session-id target))))
+                   (rexel--forwards-move (mapcan #'rexel--buffer-forwards bufs) target)
+                   (rexel--schedule-view-refresh conn target)
+                   (when rexel-destroy-empty-sessions
+                     (rexel--destroy-if-empty conn sid)))
+                 (mapc #'rexel--flush-out (seq-filter #'buffer-live-p bufs)))))
+          (message "rexel: the Rex block is in no tab")
+          (when created
+            (rexel--session-request conn target "session.destroy" #'ignore))))))))
+
 (defun rexel--read-session ()
   "Return (CONN . SID) of the current block, else of a chosen attached session."
   (if (and (rexel--ready-p rexel--conn) rexel--session-id)
@@ -3194,6 +3335,7 @@ block's, and each call reopens the one closed before on that server."
                      ("<left>" . rexel-split-left)
                      ("<up>" . rexel-split-above)
                      ("c" . rexel-new-tab)
+                     ("m" . rexel-move-tab)
                      ("a" . rexel-attach)
                      ("n" . rexel-new-session)
                      ("=" . rexel-sync-layout)
@@ -3230,6 +3372,8 @@ Each key is also bound with Control.")
      ["Left" rexel-split-left]
      ["Above" rexel-split-above])
     ["New Tab" rexel-new-tab]
+    ["Move Tab to Session..." rexel-move-tab
+     :help "Move the tab, its programs running, to another session"]
     ["Sync Layout" rexel-sync-layout
      :help "Lay out the tab's blocks in windows as Rex shows them"]
     ["Close Block" rexel-close-block :help "End the block's program"]

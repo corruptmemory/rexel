@@ -3239,6 +3239,189 @@ The requests of its fake connection collect in SENT."
         (setq rexel--conn nil)
         (should-error (rexel-undo-close) :type 'user-error)))))
 
+;;; Moving a tab
+
+(defun rexel-test--tab-view (label &rest bids)
+  "Return a view labelled LABEL with one tab \"window:1\" of the blocks BIDS."
+  `((label . ,label)
+    (windows . [((window_id . "window:1")
+                 (layers . [((blocks . ,(vconcat
+                                         (mapcar (lambda (bid)
+                                                   `((block_id . ,bid)
+                                                     (creator_name . ,rexel--terminal-creator)))
+                                                 bids))))]))])))
+
+(defmacro rexel-test--moving (sent buf transfer &rest body)
+  "Start moving BUF's tab from session \"k\" to \"t\" and run BODY.
+TRANSFER is bound to the `session.transfer_window' request.  The move
+was asked for with `rexel-test--created'."
+  (declare (indent 3))
+  `(rexel-test--with-block-buffer ,sent ,buf
+     (let ((conn rexel--conn))
+       (with-current-buffer ,buf (setq rexel--data-state 'live))
+       (rexel--move-tab conn "k" "block:00000k" "t" rexel-test--created)
+       (should (equal '("session.attach" ((session_id . "t")))
+                      (list (alist-get 'method (car ,sent))
+                            (alist-get 'payload (car ,sent)))))
+       (rexel-test--respond conn (car ,sent) '((view . ((label . "dest")))))
+       (should (equal "session.view" (alist-get 'method (car ,sent))))
+       (rexel-test--respond conn (car ,sent)
+                            (rexel-test--tab-view "work" "block:00000k"))
+       (let ((,transfer (car ,sent)))
+         (unwind-protect (progn ,@body)
+           (pcase-dolist (`(,_ . ,timer) (rexel--conn-refresh-timers conn))
+             (cancel-timer timer)))))))
+
+(defvar rexel-test--created nil
+  "The CREATED argument `rexel-test--moving' moves with.")
+
+(ert-deftest rexel-test-move-tab ()
+  "A moved tab's buffers stay, and stream again from the target session."
+  (rexel-test--moving sent buf transfer
+    (let ((conn rexel--conn)
+          (attached nil))
+      (should (equal "session.transfer_window" (alist-get 'method transfer)))
+      (should (equal '((session_id . "k") (window_id . "window:1")
+                       (to_session_id . "t") (focus . t))
+                     (alist-get 'payload transfer)))
+      (should (eq 'closed (buffer-local-value 'rexel--data-state buf)))
+      (should-not (gethash "block:00000k" (rexel--conn-blocks conn)))
+      ;; Events and views of either session leave the buffer alone.
+      (cl-letf (((symbol-function 'rexel--attach-block-buffer)
+                 (lambda (&rest args) (push args attached))))
+        (rexel--on-event conn (rexel-test--block-closed "k" "block:00000k"))
+        (rexel--apply-view conn "k" '((label . "work")))
+        (rexel--apply-view conn "t" (rexel-test--tab-view "dest" "block:00000k"))
+        (should (buffer-live-p buf))
+        (should-not attached)
+        ;; Keys typed meanwhile wait for the answer.
+        (with-current-buffer buf (setq rexel--out-pending "x"))
+        (rexel--flush-out buf)
+        (should-not (rexel-test--find "com.superlogical.terminal.write" sent))
+        (setq sent nil)
+        (rexel-test--respond conn transfer '((revision . 3) (to_revision . 4)))
+        (should (equal "t" (buffer-local-value 'rexel--session-id buf)))
+        (should-not (rexel--conn-moving conn))
+        (should (equal '((session_id . "t") (block_id . "block:00000k")
+                         (args . ((data . "x"))))
+                       (alist-get 'payload (rexel-test--find
+                                            "com.superlogical.terminal.write" sent))))
+        ;; A view from before the move is too old to apply.
+        (should (equal 3 (alist-get "k" (rexel--conn-revisions conn) nil nil #'equal)))
+        (should (equal 4 (alist-get "t" (rexel--conn-revisions conn) nil nil #'equal)))
+        (should (assoc "t" (rexel--conn-refresh-timers conn)))
+        ;; The emptied session is destroyed.
+        (should (equal '((session_id . "k"))
+                       (alist-get 'payload (rexel-test--find "session.list_blocks" sent))))
+        ;; The target's view streams the block into the same buffer.
+        (rexel--apply-view conn "t" `((revision . 4)
+                                      ,@(rexel-test--tab-view "dest" "block:00000k")))
+        (should (equal `((,conn "t" "block:00000k" ,buf)) attached))
+        ;; A late `block_closed' of the session it left spares it.
+        (puthash "block:00000k" buf (rexel--conn-blocks conn))
+        (rexel--on-event conn (rexel-test--block-closed "k" "block:00000k"))
+        (should (buffer-live-p buf))))))
+
+(ert-deftest rexel-test-move-tab-refused ()
+  "A refused move streams the blocks again from their session.
+A session made for the move is destroyed."
+  (dolist (rexel-test--created '(nil t))
+    (rexel-test--moving sent buf transfer
+      (let ((conn rexel--conn)
+            (attached nil))
+        (cl-letf (((symbol-function 'message) #'ignore))
+          (rexel-test--respond conn transfer nil
+                               '((code . "conflict") (message . "too many"))))
+        (should (equal "k" (buffer-local-value 'rexel--session-id buf)))
+        (should-not (rexel--conn-moving conn))
+        (should (assoc "k" (rexel--conn-refresh-timers conn)))
+        (should-not (rexel-test--find "session.list_blocks" sent))
+        (should (equal (and rexel-test--created '((session_id . "t")))
+                       (alist-get 'payload (rexel-test--find "session.destroy" sent))))
+        (cl-letf (((symbol-function 'rexel--attach-block-buffer)
+                   (lambda (&rest args) (push args attached))))
+          (rexel--apply-view conn "k" (rexel-test--tab-view "work" "block:00000k")))
+        (should (equal `((,conn "k" "block:00000k" ,buf)) attached))))))
+
+(ert-deftest rexel-test-move-tab-attached-target ()
+  "A target attached already is not attached again."
+  (rexel-test--with-block-buffer sent _buf
+    (let ((conn rexel--conn))
+      (setf (alist-get "t" (rexel--conn-sessions conn) nil nil #'equal) "dest")
+      (rexel--move-tab conn "k" "block:00000k" "t")
+      (should (equal '("session.view" ((session_id . "t")))
+                     (list (alist-get 'method (car sent))
+                           (alist-get 'payload (car sent)))))
+      (should-not (rexel-test--find "session.attach" sent)))))
+
+(ert-deftest rexel-test-move-tab-connection-lost ()
+  "A move whose answer the connection lost leaves its buffers to the target.
+The view of whichever session has the block streams the buffer again."
+  (rexel-test--moving sent buf _transfer
+    (let ((conn rexel--conn)
+          (attached nil))
+      (let ((rexel--conns (list conn)))
+        (cl-letf (((symbol-function 'message) #'ignore))
+          (rexel--on-control-close conn))
+        (cancel-timer (rexel--conn-timer conn)))
+      (should-not (rexel--conn-moving conn))
+      (should (equal "t" (buffer-local-value 'rexel--session-id buf)))
+      (should (buffer-live-p buf))
+      (setf (rexel--conn-client-id conn) t)
+      (cl-letf (((symbol-function 'rexel--attach-block-buffer)
+                 (lambda (&rest args) (push args attached))))
+        ;; The source's view comes first and has the block: no move happened.
+        (rexel--apply-view conn "k" (rexel-test--tab-view "work" "block:00000k")))
+      (should (equal `((,conn "k" "block:00000k" ,buf)) attached)))))
+
+(ert-deftest rexel-test-session-choices ()
+  "A label several sessions share is told apart by the end of the ID."
+  (should (equal '(("a <000001>" . "session:000001") ("b" . "session:000002")
+                   ("a <000003>" . "session:000003"))
+                 (rexel--session-choices
+                  '(((label . "a") (session_id . "session:000001"))
+                    ((label . "b") (session_id . "session:000002"))
+                    ((label . "a") (session_id . "session:000003")))))))
+
+(ert-deftest rexel-test-move-tab-reads-session ()
+  "`rexel-move-tab' offers the other sessions and creates one for a new name."
+  (rexel-test--with-block-buffer sent buf
+    (let ((conn rexel--conn)
+          (list '((sessions . [((label . "work") (session_id . "k"))
+                               ((label . "dest") (session_id . "t"))
+                               ((label . "twin") (session_id . "session:000001"))
+                               ((label . "twin") (session_id . "session:000002"))])))
+          (rexel-session-label-function #'upcase)
+          answer offered moved messages)
+      (cl-letf (((symbol-function 'rexel--prompt-later) #'funcall)
+                ((symbol-function 'completing-read)
+                 (lambda (_prompt choices &rest _)
+                   (setq offered (mapcar #'car choices))
+                   answer))
+                ((symbol-function 'rexel--move-tab)
+                 (lambda (_conn sid bid target &optional created)
+                   (push (list sid bid target created) moved)))
+                ((symbol-function 'message)
+                 (lambda (&rest args) (push (apply #'format args) messages))))
+        (with-current-buffer buf
+          (dolist (name '("dest" "twin <000002>" "twin" "work" "" "fresh"))
+            (setq answer name)
+            (rexel-move-tab)
+            (rexel-test--respond conn (car sent) list)))
+        (should (equal '("dest" "twin <000001>" "twin <000002>") offered))
+        (should (equal '("rexel: no session given"
+                         "rexel: the tab is in Rex session work"
+                         "rexel: several Rex sessions are labelled twin")
+                       messages))
+        (should (equal '("session.create" ((label . "FRESH")))
+                       (list (alist-get 'method (car sent))
+                             (alist-get 'payload (car sent)))))
+        (rexel-test--respond conn (car sent) '((session_id . "new")))
+        (should (equal '(("k" "block:00000k" "new" t)
+                         ("k" "block:00000k" "session:000002" nil)
+                         ("k" "block:00000k" "t" nil))
+                       moved))))))
+
 (ert-deftest rexel-test-kill-buffer-refused-close-shows-block-again ()
   "A block the server refuses to close gets a buffer from the next view."
   (rexel-test--with-block-buffer sent buf

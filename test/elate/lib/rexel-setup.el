@@ -372,6 +372,14 @@ Clients whose connection was lost stay listed for a while and are skipped."
             (length (alist-get 'blocks (seq-first (alist-get 'layers window)))))
           (alist-get 'windows (rexel-elate-view))))
 
+(defun rexel-elate-tab-count (buffer)
+  "Return how many tabs the session of the block BUFFER has on the server."
+  (length (alist-get 'windows
+                     (rexel-elate-call
+                      "session.view"
+                      `((session_id . ,(buffer-local-value 'rexel--session-id buffer)))
+                      (buffer-local-value 'rexel--conn buffer)))))
+
 (defun rexel-elate--control (fn)
   "Call FN with a ready control connection of its own to the server."
   (let* ((rexel--conns nil)

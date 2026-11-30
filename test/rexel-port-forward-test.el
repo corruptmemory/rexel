@@ -409,6 +409,45 @@ Return the entry of `rexel-test--opened' for the connection this opens."
       (rexel-test--tunnel conn sent "block:again")
       (should (equal "block:again" (rexel--forward-block forward))))))
 
+(ert-deftest rexel-test-forwards-move ()
+  "A moved tab's forwards get their tunnel blocks in its new session.
+The old block closes first, which frees a reverse forward's port."
+  (rexel-test--with-forwards sent buf
+    (let* ((conn rexel--conn)
+           (port (rexel-test--free-port))
+           (dial (rexel--forward-open "localhost" (rexel-test--free-port)))
+           (_ (rexel-test--tunnel conn sent "block:dial"))
+           (reverse (rexel-test--reverse conn sent port 41234)))
+      (should (equal "block:tunnel" (rexel--forward-block reverse)))
+      (setq sent nil)
+      (rexel--forwards-move (list dial reverse) "t")
+      (dolist (forward (list dial reverse))
+        (should (equal "t" (rexel--forward-session forward)))
+        (should-not (rexel--forward-block forward)))
+      (should (seq-set-equal-p (list dial reverse) (rexel--session-forwards conn "t")))
+      (should-not (rexel-test--find "session.new_block" sent))
+      (should (equal '("block:tunnel" "block:dial")
+                     (mapcar (lambda (o) (alist-get 'block_id (alist-get 'payload o)))
+                             (seq-filter (lambda (o) (equal "block.close"
+                                                            (alist-get 'method o)))
+                                         sent))))
+      (dolist (close (seq-filter (lambda (o) (equal "block.close" (alist-get 'method o)))
+                                 sent))
+        (should (equal "k" (alist-get 'session_id (alist-get 'payload close))))
+        (rexel-test--respond conn close '((revision . 2))))
+      (let ((made (seq-filter (lambda (o) (equal "session.new_block" (alist-get 'method o)))
+                              sent)))
+        (should (= 2 (length made)))
+        (dolist (o made)
+          (should (equal "t" (alist-get 'session_id (alist-get 'payload o)))))
+        ;; The reverse forward asks for the port it had.
+        (should (equal 41234
+                       (seq-some (lambda (o)
+                                   (let ((payload (alist-get 'payload o)))
+                                     (and (string-suffix-p ".listen" (alist-get 'flavor payload))
+                                          (alist-get 'port (alist-get 'options payload)))))
+                                 made)))))))
+
 (ert-deftest rexel-test-reattach-resumes-forwards-and-closes-leftovers ()
   "A redial takes the tunnels back and looks for those left without an owner."
   (rexel-test--with-forwards sent buf

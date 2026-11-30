@@ -439,6 +439,26 @@ relays whose ticket was requested on the dropped connection ask again."
                    (rexel--forward-ask-port forward)))))))
       (rexel--forward-make-block forward))))
 
+(defun rexel--forwards-move (forwards sid)
+  "Make the tunnel blocks of FORWARDS again in session SID.
+Their blocks are in the session their buffers' tab left, which they
+would keep from being empty.  Each is made once the old one closed,
+which frees a reverse forward's port.  A block still being made stays."
+  (dolist (forward forwards)
+    (let ((conn (rexel--forward-conn forward))
+          (old (rexel--forward-session forward))
+          (bid (rexel--forward-block forward)))
+      (unless (rexel--forward-making forward)
+        (setf (rexel--forward-session forward) sid
+              (rexel--forward-block forward) nil)
+        (mapc #'rexel--relay-close (copy-sequence (rexel--forward-relays forward)))
+        (cl-flet ((make ()
+                    (when (memq forward rexel--forwards)
+                      (rexel--forward-make-block forward))))
+          (if bid
+              (rexel--forward-close-block conn old bid #'make)
+            (make)))))))
+
 (defun rexel--forward-close-leftovers (conn sid)
   "Close the tunnel blocks a rexel left behind in session SID on CONN.
 Those have a label as `rexel--forward-label' makes it and no owner: a

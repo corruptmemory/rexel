@@ -10,6 +10,10 @@ All notable changes to this project will be documented in this file.
   scrollback.  The server keeps a closed block for about a minute, and
   its program runs on meanwhile; `rexel-undoable-close` set to `nil`
   ends it at once.
+- `rexel-move-tab` (`C-c C-r m`) moves the current block's tab, its
+  programs running, to another session on the same server or to a new
+  one.  Its buffers stay in their windows, and their port forwards go
+  along.
 
 ### Changed
 - Requires Rex 0.1.0-preview.25 or later, for its API revision 24.  On
