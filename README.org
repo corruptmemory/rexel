@@ -10,8 +10,8 @@ as in a local terminal, and the shell keeps running on the server when
 Emacs goes away.
 
 The server can be this machine, or a remote one reached over Tailscale or
-an ssh tunnel.  Rex.app, or any other Rex client, can be attached to the
-same session at the same time.
+ssh.  Rex.app, or any other Rex client, can be attached to the same
+session at the same time.
 
 - Attach to running sessions, create new ones, split and open tabs from Emacs.
 - =M-x rexel= and =M-x rexel-project= in place of =M-x ghostel= and
@@ -43,8 +43,8 @@ MELPA, ghostel and websocket.  Rexel itself is not on MELPA yet; on Emacs
   (rexel-attach-display 'focused)
   ;; In a project, M-x rexel uses the project's session
   (rexel-default-session-function #'rexel-project-session-label)
-  ;; A remote server, over Tailscale or an ssh tunnel to its socket
-  (rexel-hosts '(("studio" "rex.tail1234.ts.net" "/tmp/studio.sock"))))
+  ;; A remote server, over Tailscale or ssh
+  (rexel-hosts '(("studio" "rex.tail1234.ts.net" "ssh://studio"))))
 #+end_src
 
 Only the =:vc= line is needed.  The others make the session and block
@@ -60,8 +60,7 @@ on Emacs 28, clone the repository and add its =lisp= directory to =load-path=.
 
 Then =M-x rexel= shows a shell in a Rex session of its own, =M-x
 rexel-new-session= starts a shell in a new session and =M-x rexel-attach=
-picks a running one.  With no Rex server running, rexel offers to start
-one.
+picks a running one.  With no Rex server running, rexel starts one.
 
 * A first session
 
@@ -88,8 +87,8 @@ The rest of this document covers each part in detail.
   ln -s "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex" /usr/local/bin/rex
   #+end_src
 - A Rex server.  =M-x rexel-start-server= runs =rex server start= on this
-  machine.  With no server known, rexel offers to do that; set
-  =rexel-autostart-server= to =t= to skip the question or =nil= to never start
+  machine.  With no server known, rexel does that; set
+  =rexel-autostart-server= to =ask= to be asked first or =nil= to never start
   one.  With systemd, =systemctl --user enable --now rex.socket= starts your
   own server on demand instead.
 - [[https://github.com/dakra/ghostel][Ghostel]] 0.66.0 or later, with its native module.
@@ -120,18 +119,27 @@ rex hosts add studio rex.tail1234.ts.net
 
 ** ssh
 
-Without Tailscale, forward the server's socket over ssh.  For a Linux
-server, with your user id on it in the path:
+Without Tailscale, rexel reaches a server over ssh, which forwards the
+server's socket to this machine.  Add the host with its ssh address,
+which Rex and rexel both use:
 
 #+begin_src sh
-ssh -N -o StreamLocalBindUnlink=yes \
-    -L /tmp/devbox.sock:/run/user/1000/rex/server.sock devbox
-rex hosts add devbox unix:///tmp/devbox.sock
+rex hosts add devbox ssh://devbox
 #+end_src
 
-=ssh devbox rex server status= prints the socket of a running server.  A
-shared Linux server is at =/run/rex/server.sock= and a macOS one at
+The address is =ssh://[USER@]HOST[:PORT][/SOCKET]=, and HOST can be a
+=Host= of your ssh configuration.  Without SOCKET, =rex= on the host tells
+the socket of your server there, and starts the server when none runs, as
+=rexel-autostart-server= allows; =rex= has to be on the =PATH= of a command
+over ssh, in =~/.local/bin=, or on macOS in the Rex app.  A SOCKET is used as it is, and
+=ssh devbox rex server status= prints it.  A shared Linux server is at
+=/run/rex/server.sock= and a macOS one at
 =~/Library/Application Support/rex/server.sock=.
+
+ssh runs without asking anything: the host's key has to be in
+=known_hosts=, and a key has to log in without a prompt, such as one
+your ssh agent holds.  It also opens the forwards your ssh configuration
+gives the host, such as =LocalForward=, and holds them while connected.
 
 ** Without =rex= on this machine
 
@@ -140,16 +148,17 @@ Name the servers in =rexel-hosts= instead:
 #+begin_src emacs-lisp
 (setq rexel-hosts
       '(("studio" . "rex.tail1234.ts.net")
-        ("devbox" . "/tmp/devbox.sock")
+        ("devbox" . "ssh://devbox")
         ;; Tried in order; a redial starts with the one that last answered
         ("laptop" "rex.tail5678.ts.net" "http://192.168.1.20:7297")))
 #+end_src
 
 An address without a scheme is reached over https only; =http://HOST:PORT=
-names a plain listener.  A host alone, without port or path, is tried on
-its scheme's port, then on Rex's port 7297.  An entry replaces a host of
-the same label known to Rex.  Buffers of a host are named
-=*rex:SESSION@HOST:TAB*=.
+names a plain listener, and an =ssh://= address is reached as in [[*ssh][ssh]].
+An absolute file name is a Unix socket.  A host alone, without port or
+path, is tried on its scheme's port, then on Rex's port 7297.  An entry
+replaces a host of the same label known to Rex.  Buffers of a host are
+named =*rex:SESSION@HOST:TAB*=.
 
 * Sessions
 
@@ -281,18 +290,22 @@ found only while TRAMP is connected to its machine.
 In a TRAMP directory =M-x rexel= and the project commands use the Rex
 server of that machine:
 a project at =/ssh:studio:/srv/app/= has its session on the server
-labelled =studio=, or whose address names the host =studio=, and its shell
-starts in =/srv/app= there.  A machine without a known server is an error,
-and a TRAMP directory on this machine, as under =/sudo::=, uses this
+labelled =studio=, or whose address names the host =studio= (an =ssh://=
+address with the directory's user and port too), and its shell starts in
+=/srv/app= there.  On a machine without a known server, a directory of the
+TRAMP method ssh, scp, rsync, sshx or scpx, without hops, uses the server
+at its =ssh://= address, =ssh://studio= here; for another method it is an
+error.  A TRAMP directory on this machine, as under =/sudo::=, uses this
 machine's server.  =rexel-tramp-hosts= names the server for a TRAMP prefix
-that neither matches:
+that none of these matches:
 
 #+begin_src emacs-lisp
 (setq rexel-tramp-hosts '(("devbox" . "/ssh:daniel@box.example.org:")))
 #+end_src
 
 The buffers of such a server's blocks follow their shells' directories
-under the prefix, so =find-file= in one starts there.
+under the prefix, so =find-file= in one starts there.  So do those of a
+server at an =ssh://= address, under its =/ssh:= prefix.
 
 =project-kill-buffers= itself leaves the sessions alone: by default it
 kills no ghostel buffer.  Ghostel's README has the condition that makes
@@ -632,7 +645,7 @@ the blocks of a session that is detached or destroyed (=kill-buffer-hook=).
 | =rexel-port-forward-when-port-closes= | =remember=                 | A forward whose port closed: =remember=, =close= or =keep=   |
 | =rexel-port-forward-links=            | =t=                        | Open links to localhost through a forward                    |
 | =rexel-prefix-key=                    | ="C-c C-r"=                | Prefix for =rexel-prefix-map= in block buffers               |
-| =rexel-autostart-server=              | =ask=                      | Start a local server when none is found: =ask=, =t= or =nil= |
+| =rexel-autostart-server=              | =t=                        | Start a missing server here or over ssh: =t=, =ask= or =nil= |
 | =rexel-program=                       | ="rex"=                    | The Rex command-line program                                 |
 
 Block buffers run =rexel-block-mode=, whose hook =rexel-block-mode-hook= runs

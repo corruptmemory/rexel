@@ -245,8 +245,22 @@
     {"wait": "until", "pred": "(equal \"/ssh:unix:/usr/share/\" (buffer-local-value 'default-directory (rexel-elate-block)))", "timeout": 30},
     {"eval": "(switch-to-buffer \"*scratch*\")"},
 
-    {"group": "remote-unknown", "comment": "a TRAMP directory on a machine without a known server is an error"},
-    {"assert": {"eval": "(string-match-p \"No Rex server known for /ssh:nowhere:\" (condition-case err (let ((default-directory \"/ssh:nowhere:/tmp/\")) (rexel) \"\") (user-error (error-message-string err))))"}},
+    {"group": "remote-ssh", "comment": "in a TRAMP directory over ssh on a machine without a known server, M-x rexel uses the server at the directory's ssh:// address, which ssh forwards; the shell starts in the directory there, and default-directory follows it under the TRAMP prefix"},
+    {"eval": "(progn (rexel-elate-use \"local\") (rexel-elate--fake-ssh) (rexel-elate-relay-start 'ssh) (setq rexel-default-session (concat rexel-elate-label \"-ssh\")) (switch-to-buffer \"*scratch*\"))"},
+    {"eval": "(let ((default-directory \"/ssh:rexel-elate:/usr/lib/\")) (rexel))"},
+    {"wait": "until", "pred": "(and (rexel-elate-live-p) (equal '(\"ssh://rexel-elate\") (rexel--conn-endpoints (buffer-local-value 'rexel--conn (rexel-elate-block)))) (equal \"rexel-elate\" (rexel--conn-host (buffer-local-value 'rexel--conn (rexel-elate-block)))) (rexel-elate-named-p \"1\" nil \"-ssh\"))"},
+    {"type": "echo r1:$PWD"},
+    {"keys": "RET"},
+    {"wait": "until", "pred": "(rexel-elate-has \"^r1:/usr/lib$\")"},
+    {"eval": "(rexel-elate-shell)"},
+    {"wait": "until", "pred": "(rexel-elate-prompt-p)"},
+    {"type": "cd /usr/share"},
+    {"keys": "RET"},
+    {"wait": "until", "pred": "(equal \"/ssh:rexel-elate:/usr/share/\" (buffer-local-value 'default-directory (rexel-elate-block)))", "timeout": 30},
+    {"eval": "(switch-to-buffer \"*scratch*\")"},
+
+    {"group": "remote-unknown", "comment": "a TRAMP directory of another method than ssh on a machine without a known server is an error"},
+    {"assert": {"eval": "(string-match-p \"No Rex server known for /telnet:\\\\([^:@]*@\\\\)?nowhere:\" (condition-case err (let ((default-directory \"/telnet:nowhere:/tmp/\")) (rexel) \"\") (user-error (error-message-string err))))"}},
 
     {"group": "cleanup"},
     {"eval": "(rexel-elate-cleanup)"}

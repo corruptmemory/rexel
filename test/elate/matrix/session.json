@@ -1,11 +1,12 @@
 {
   "name": "session",
   "comment": "The life of a session, driven through the commands and their prompts: create, type, rename, detach, attach, kill a buffer, choose a host, lose the session to another client, and a server that is not there.",
-  "params": {"host": "local", "hostname": "this machine", "other": "unix", "dirfollows": "t"},
+  "params": {"host": "local", "hostname": "this machine", "other": "unix", "dirfollows": "t", "dir": "\"/usr/share/\""},
   "variants": {
-    "local": {"host": "local", "hostname": "this machine", "other": "unix", "dirfollows": "t"},
-    "unix": {"host": "unix", "hostname": "unix", "other": "local", "dirfollows": "nil"},
-    "tcp": {"host": "tcp", "hostname": "tcp", "other": "local", "dirfollows": "nil"}
+    "local": {"host": "local", "hostname": "this machine", "other": "unix", "dirfollows": "t", "dir": "\"/usr/share/\""},
+    "unix": {"host": "unix", "hostname": "unix", "other": "local", "dirfollows": "nil", "dir": "nil"},
+    "tcp": {"host": "tcp", "hostname": "tcp", "other": "local", "dirfollows": "nil", "dir": "nil"},
+    "ssh": {"host": "ssh", "hostname": "ssh", "other": "local", "dirfollows": "nil", "dir": "\"/ssh:rexel-elate:/usr/share/\""}
   },
   "defaults": {"timeout": 15},
   "session": {"ui": "tty", "size": "120x36", "eval_file": ["../lib/rexel-setup.el"]},
@@ -38,7 +39,7 @@
     {"wait": "until", "pred": "(rexel-elate-has \"^d0:/\")"},
     {"assert": {"eval": "(eq (rexel-elate-has \"^d0:/usr/lib$\") {{dirfollows}})"}},
 
-    {"group": "directory", "comment": "default-directory follows the shell on this machine's server and stays put on a labelled host, whose paths are another machine's"},
+    {"group": "directory", "comment": "default-directory follows the shell on this machine's server, and under the /ssh: prefix on a server at an ssh:// address; on another labelled host it stays put, as its paths are another machine's"},
     {"eval": "(setq rexel-elate-dir0 default-directory)"},
     {"type": "cd /usr/share"},
     {"keys": "RET"},
@@ -46,8 +47,7 @@
     {"keys": "RET"},
     {"wait": "until", "pred": "ghostel--command-running", "timeout": 10},
     {"wait": "until", "pred": "(not ghostel--command-running)", "comment": "a process report from the shell in /usr/share arrived"},
-    {"assert": {"eval": "(eq (equal default-directory \"/usr/share/\") {{dirfollows}})"}},
-    {"assert": {"eval": "(or {{dirfollows}} (equal default-directory rexel-elate-dir0))"}},
+    {"assert": {"eval": "(equal default-directory (or {{dir}} rexel-elate-dir0))"}},
 
     {"group": "rename", "comment": "C-c C-r $ offers the current label and renames the session and its buffers"},
     {"keys": "C-c C-r $", "delivery": "events"},

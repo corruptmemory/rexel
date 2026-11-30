@@ -6,6 +6,7 @@
     "local": {"host": "local"},
     "unix": {"host": "unix"},
     "tcp": {"host": "tcp"},
+    "ssh": {"host": "ssh"},
     "tls": {"host": "tls"}
   },
   "defaults": {"timeout": 20},

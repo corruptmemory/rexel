@@ -100,40 +100,99 @@ It is on the command line of the relay and of the children carrying its
 connections, for pgrep and pkill."
   (format "%s-%s" rexel-elate-label kind))
 
+(defvar rexel-elate--ssh-dir nil
+  "Directory of the stand-in for ssh, once written.")
+
+(defun rexel-elate--ssh-down ()
+  "Return the file that makes the stand-in for ssh fail while it exists."
+  (expand-file-name "down" rexel-elate--ssh-dir))
+
+(defun rexel-elate--fake-ssh ()
+  "Put a stand-in for ssh first on `exec-path'.
+It forwards a socket to this machine's server with a socat relay named
+as that of `ssh', and runs a remote command here, under the user's real
+HOME and with rex on the PATH.  While `rexel-elate--ssh-down' exists, it
+fails as an unreachable host does."
+  (unless rexel-elate--ssh-dir
+    (setq rexel-elate--ssh-dir (make-temp-file "rexel-elate-ssh" t))
+    (let ((ssh (expand-file-name "ssh" rexel-elate--ssh-dir)))
+      (with-temp-file ssh
+        (insert "#!/bin/sh\n"
+                "socket= target=\n"
+                "while [ $# -gt 0 ]; do\n"
+                "  case $1 in\n"
+                "    -L) socket=${2%%:*}; target=${2#*:}; shift 2 ;;\n"
+                "    -o) shift 2 ;;\n"
+                "    --) shift; break ;;\n"
+                "    *) shift ;;\n"
+                "  esac\n"
+                "done\n"
+                "dest=$1; shift\n"
+                (format "if [ -e %s ]; then\n"
+                        (shell-quote-argument (rexel-elate--ssh-down)))
+                "  echo \"ssh: connect to host ${dest#ssh://} port 22: Connection refused\" >&2\n"
+                "  exit 255\n"
+                "fi\n"
+                "if [ -n \"$socket\" ]; then\n"
+                (format "  exec socat -lp %s \"UNIX-LISTEN:$socket,fork,backlog=64\" \"UNIX-CONNECT:\\\"$target\\\"\"\n"
+                        (rexel-elate--relay-name 'ssh))
+                "fi\n"
+                (format "HOME=%s PATH=%s:$PATH exec sh -c \"$*\"\n"
+                        (shell-quote-argument (directory-file-name rexel-elate-home))
+                        (shell-quote-argument
+                         (directory-file-name (file-name-directory (rexel--program)))))))
+      (set-file-modes ssh #o755)))
+  (add-to-list 'exec-path rexel-elate--ssh-dir))
+
+(defun rexel-elate--ssh-process ()
+  "Return the process of the stand-in for ssh that forwards, or nil."
+  (when-let* ((ssh (cdar rexel--ssh-forwards)))
+    (rexel--ssh-process ssh)))
+
 (defun rexel-elate-relay-running-p (kind)
   "Return non-nil while the relay of KIND accepts connections."
-  (process-live-p (alist-get kind rexel-elate--relays)))
+  (if (eq kind 'ssh)
+      (not (file-exists-p (rexel-elate--ssh-down)))
+    (process-live-p (alist-get kind rexel-elate--relays))))
 
 (defun rexel-elate-relay-start (kind)
   "Start the socat relay of KIND to the server and wait until it listens.
-Return its process."
-  (unless (rexel-elate-relay-running-p kind)
-    (when (eq kind 'unix)
-      (ignore-errors (delete-file rexel-elate-relay-sock)))
-    (let ((process (make-process
-                    :name (format "rexel-elate-relay-%s" kind)
-                    :command (list "socat" "-lp" (rexel-elate--relay-name kind)
-                                   (rexel-elate--listen kind)
-                                   (format "UNIX-CONNECT:\"%s\"" rexel-elate-sock))
-                    :connection-type 'pipe :noquery t)))
-      (with-timeout (5 (error "The %s relay does not listen" kind))
-        (while (not (if (eq kind 'unix)
-                        (rexel--socket-live-p rexel-elate-relay-sock)
-                      (ignore-errors
-                        (delete-process
-                         (make-network-process :name "rexel-elate-probe"
-                                               :host "127.0.0.1"
-                                               :service rexel-elate-port
-                                               :noquery t))
-                        t)))
-          (sleep-for 0.05)))
-      (setf (alist-get kind rexel-elate--relays) process))))
+Return its process.  For `ssh', only let the stand-in for ssh connect
+again: rexel starts it itself."
+  (if (eq kind 'ssh)
+      (ignore-errors (delete-file (rexel-elate--ssh-down)))
+    (unless (rexel-elate-relay-running-p kind)
+      (when (eq kind 'unix)
+        (ignore-errors (delete-file rexel-elate-relay-sock)))
+      (let ((process (make-process
+                      :name (format "rexel-elate-relay-%s" kind)
+                      :command (list "socat" "-lp" (rexel-elate--relay-name kind)
+                                     (rexel-elate--listen kind)
+                                     (format "UNIX-CONNECT:\"%s\"" rexel-elate-sock))
+                      :connection-type 'pipe :noquery t)))
+        (with-timeout (5 (error "The %s relay does not listen" kind))
+          (while (not (if (eq kind 'unix)
+                          (rexel--socket-live-p rexel-elate-relay-sock)
+                        (ignore-errors
+                          (delete-process
+                           (make-network-process :name "rexel-elate-probe"
+                                                 :host "127.0.0.1"
+                                                 :service rexel-elate-port
+                                                 :noquery t))
+                          t)))
+            (sleep-for 0.05)))
+        (setf (alist-get kind rexel-elate--relays) process)))))
 
 (defun rexel-elate-relay-stop (kind)
-  "Kill the relay of KIND with every connection it carries."
+  "Kill the relay of KIND with every connection it carries.
+rexel's ssh then fails until the relay starts again."
+  (when (eq kind 'ssh)
+    (write-region "" nil (rexel-elate--ssh-down)))
   (call-process "pkill" nil nil nil "-KILL" "-f"
                 (format "socat -lp %s " (rexel-elate--relay-name kind)))
-  (when-let* ((process (alist-get kind rexel-elate--relays)))
+  (when-let* ((process (if (eq kind 'ssh)
+                           (rexel-elate--ssh-process)
+                         (alist-get kind rexel-elate--relays))))
     (with-timeout (5)
       (while (process-live-p process)
         (accept-process-output process 0.05))))
@@ -147,9 +206,11 @@ Return its process."
   "Stop the relay of KIND from carrying its open connections.
 The listener keeps accepting new ones.  `rexel-elate-relay-reap' ends
 the stopped ones."
-  (let ((listener (process-id (alist-get kind rexel-elate--relays))))
+  (let ((listener (process-id (if (eq kind 'ssh)
+                                  (rexel-elate--ssh-process)
+                                (alist-get kind rexel-elate--relays)))))
     (setq rexel-elate--frozen
-          (split-string (shell-command-to-string (format "pgrep -P %d" listener))))
+          (process-lines-ignore-status "pgrep" "-P" (number-to-string listener)))
     (dolist (pid rexel-elate--frozen)
       (call-process "kill" nil nil nil "-STOP" pid))
     rexel-elate--frozen))
@@ -163,15 +224,19 @@ the stopped ones."
 (defun rexel-elate-host (kind)
   "Return the (LABEL . ENDPOINTS) host of KIND, starting the relay it needs.
 `local' is this machine's server, `unix' and `tcp' reach it through a
-relay and carry a label, as a server on another machine does.  `tls' is
-the server's tailnet address in REXEL_ELATE_TAILNET.  `fallback' lists a
-dead endpoint before the tcp relay."
+relay and carry a label, as a server on another machine does.  `ssh'
+reaches it through the stand-in for ssh, at an ssh:// address without a
+socket.  `tls' is the server's tailnet address in REXEL_ELATE_TAILNET.
+`fallback' lists a dead endpoint before the tcp relay."
   (pcase kind
     ('local (list nil rexel-elate-sock))
     ('unix (rexel-elate-relay-start 'unix)
            (list "unix" rexel-elate-relay-sock))
     ('tcp (rexel-elate-relay-start 'tcp)
           (list "tcp" (format "http://127.0.0.1:%d" rexel-elate-port)))
+    ('ssh (rexel-elate--fake-ssh)
+          (rexel-elate-relay-start 'ssh)
+          (list "ssh" "ssh://rexel-elate"))
     ('fallback (rexel-elate-relay-start 'tcp)
                (cons "fallback"
                      (rexel--endpoints

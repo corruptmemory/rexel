@@ -14,10 +14,20 @@ All notable changes to this project will be documented in this file.
   programs running, to another session on the same server or to a new
   one.  Its buffers stay in their windows, and their port forwards go
   along.
+- Servers at `ssh://[USER@]HOST[:PORT][/SOCKET]` addresses, as `rex
+  hosts add` stores them: ssh forwards the server's socket to this
+  machine.  Without a socket, `rex` on the host tells it and starts the
+  server when none runs.
+- In a TRAMP directory over ssh on a machine without a known server,
+  `rexel` and the project commands use the server at the directory's
+  `ssh://` address.  The block buffers of a server at an `ssh://`
+  address follow their shells' directories under its `/ssh:` prefix.
 
 ### Changed
 - Requires Rex 0.1.0-preview.25 or later, for its API revision 24.  On
   macOS rexel finds `rex` inside `/Applications/Rex.app`.
+- `rexel-autostart-server` defaults to `t`, as Rex starts a missing
+  server without asking.
 
 ### Fixed
 - The servers `rex hosts list` names are offered again; with Rex

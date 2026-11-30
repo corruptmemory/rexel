@@ -4,7 +4,8 @@
   "params": {"host": "unix"},
   "variants": {
     "unix": {"host": "unix"},
-    "tcp": {"host": "tcp"}
+    "tcp": {"host": "tcp"},
+    "ssh": {"host": "ssh"}
   },
   "defaults": {"timeout": 15},
   "session": {"ui": "tty", "size": "120x36", "eval_file": ["../lib/rexel-setup.el"]},

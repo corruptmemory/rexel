@@ -3947,7 +3947,7 @@ passed on.  Return (PROMPTS . METHODS), the methods oldest first."
                    (lambda (&rest _) (user-error "Rex server socket is gone"))))
           (rexel--connect-directory #'ignore t)
           (should-error (rexel--connect-directory #'ignore) :type 'user-error)))
-      (let ((default-directory "/ssh:box:/srv/app/"))
+      (let ((default-directory "/telnet:box:/srv/app/"))
         (setq got nil)
         (rexel--connect-directory (lambda (c) (setq got c)) t)
         (should-not got)
