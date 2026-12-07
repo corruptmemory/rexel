@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Client actions, see "Client actions" in the README: Rex clients, such
+  as `rex -C LABEL do ACTION`, call actions Emacs offers.
+  `rexel-client-label` names this Emacs on the servers,
+  `rexel-client-actions` lists the actions with the functions that
+  answer them, and `rexel-client-actions-update` declares them on the
+  open connections.  A reply larger than `rexel-client-reply-max-bytes`
+  is not sent, as one of about a megabyte makes the server drop the
+  connection.
+- Functions for packages that offer actions: `rexel-connections`,
+  `rexel-connection-host`, `rexel-connection-ready-p`, `rexel-request`,
+  `rexel-block-location` and `rexel-show-block`.
+
+### Changed
+- `rexel-block-buffer` takes an optional connection, and with it finds
+  only the live buffer that connection streams the block into.
+
 ## [0.7.0] — 2026-11-30
 
 ### Added
