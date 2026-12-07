@@ -15,7 +15,9 @@ All notable changes to this project will be documented in this file.
   connection.
 - Functions for packages that offer actions: `rexel-connections`,
   `rexel-connection-host`, `rexel-connection-ready-p`, `rexel-request`,
-  `rexel-block-location` and `rexel-show-block`.
+  `rexel-request-in-session` (a session request on a connection that may
+  not be attached; it attaches and stays attached until the connection
+  closes), `rexel-block-location` and `rexel-show-block`.
 
 ### Changed
 - `rexel-block-buffer` takes an optional connection, and with it finds

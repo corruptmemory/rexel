@@ -2849,6 +2849,30 @@ CONN must be ready, see `rexel-connection-ready-p'; a CALLBACK waiting
 when the connection drops is not called."
   (rexel--request conn method payload callback))
 
+(defun rexel-request-in-session (conn sid method payload &optional callback)
+  "Call METHOD with PAYLOAD, a request about session SID, on CONN.
+CALLBACK receives the result and the error object as with
+`rexel-request'.  The server takes such requests only from a connection
+attached to the session, so when rexel holds no attachment of SID on
+CONN this sends `session.attach' first and leaves CONN attached: a
+detach could overtake a request sent after it.  The attachment lasts
+until the connection closes.  When the attach fails, CALLBACK gets that
+error and METHOD is not sent."
+  (if (or (assoc sid (rexel--conn-sessions conn))
+          (member sid (rexel--conn-attaching conn)))
+      (rexel--request conn method payload callback)
+    (let ((finish (or callback
+                      (lambda (_result err)
+                        (when err
+                          (message "rexel: %s: %s" method
+                                   (rexel--error-string err)))))))
+      (rexel--request
+       conn "session.attach" `((session_id . ,sid))
+       (lambda (_attached err)
+         (if err
+             (funcall finish nil err)
+           (rexel--request conn method payload finish)))))))
+
 (defun rexel-show-block (conn session-id block-id)
   "Show block BLOCK-ID of session SESSION-ID on CONN in the selected window.
 When CONN has a live buffer for the block, show it and return it.

@@ -4271,6 +4271,76 @@ passed on.  Return (PROMPTS . METHODS), the methods oldest first."
       (rexel-test--respond conn (car sent) '((sessions . [])))
       (should (equal '(((sessions . [])) nil) answer)))))
 
+(defmacro rexel-test--with-session-requests (log &rest body)
+  "Run BODY with `rexel--request' logging (METHOD PAYLOAD) in LOG.
+Each answer waits in `rexel-test--pending' as a callback, last first."
+  (declare (indent 1))
+  `(let ((rexel-test--pending nil)
+         (,log nil)
+         (conn (rexel--make-conn :endpoints (list "none"))))
+     (cl-letf (((symbol-function 'rexel--ready-p) (lambda (_conn) t))
+               ((symbol-function 'rexel--request)
+                (lambda (_conn method payload &optional callback)
+                  (push (list method payload) ,log)
+                  (push callback rexel-test--pending))))
+       ,@body)))
+
+(defvar rexel-test--pending nil
+  "Callbacks of the requests `rexel-test--with-session-requests' logged.")
+
+(ert-deftest rexel-test-request-in-session-attached ()
+  "A request about an attached or reattaching session is sent directly."
+  (rexel-test--with-session-requests log
+    (setf (rexel--conn-sessions conn) (list (cons "s" nil)))
+    (let (answer)
+      (rexel-request-in-session conn "s" "m" '((a . 1))
+                                (lambda (r e) (setq answer (list r e))))
+      (should (equal '(("m" ((a . 1)))) log))
+      (funcall (car rexel-test--pending) 'ok nil)
+      (should (equal '(ok nil) answer)))
+    (setf (rexel--conn-sessions conn) nil
+          (rexel--conn-attaching conn) (list "s")
+          log nil)
+    (rexel-request-in-session conn "s" "m" nil #'ignore)
+    (should (equal '(("m" nil)) log))))
+
+(ert-deftest rexel-test-request-in-session-unattached ()
+  "Attach, then request; the callback gets the answer and nothing detaches."
+  (rexel-test--with-session-requests log
+    (let (answer)
+      (rexel-request-in-session conn "s" "m" '((a . 1))
+                                (lambda (r e) (setq answer (list r e))))
+      (should (equal '(("session.attach" ((session_id . "s")))) log))
+      (funcall (car rexel-test--pending) 'attached nil)
+      (should (equal "m" (car (car log))))
+      (should-not answer)
+      (funcall (car rexel-test--pending) 'result nil)
+      (should (equal '(("m" ((a . 1)))
+                       ("session.attach" ((session_id . "s"))))
+                     log))
+      (should (equal '(result nil) answer)))))
+
+(ert-deftest rexel-test-request-in-session-method-error ()
+  "A failing method gives the callback the error and sends no detach."
+  (rexel-test--with-session-requests log
+    (let (answer)
+      (rexel-request-in-session conn "s" "m" nil
+                                (lambda (r e) (setq answer (list r e))))
+      (funcall (car rexel-test--pending) 'attached nil)
+      (funcall (car rexel-test--pending) nil '((code . "not_found")))
+      (should (equal '("m" "session.attach") (mapcar #'car log)))
+      (should (equal '(nil ((code . "not_found"))) answer)))))
+
+(ert-deftest rexel-test-request-in-session-attach-error ()
+  "A failed attach gives the callback the error and sends no method."
+  (rexel-test--with-session-requests log
+    (let (answer)
+      (rexel-request-in-session conn "s" "m" nil
+                                (lambda (r e) (setq answer (list r e))))
+      (funcall (car rexel-test--pending) nil '((code . "conflict")))
+      (should (equal '(("session.attach" ((session_id . "s")))) log))
+      (should (equal '(nil ((code . "conflict"))) answer)))))
+
 (ert-deftest rexel-test-show-block ()
   "A block with a buffer is shown at once, one without once attached."
   (rexel-test--with-fake-conn sent

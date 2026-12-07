@@ -671,13 +671,14 @@ declared last when told of none.
 A package that offers actions reaches the servers with the functions
 below; CONN is a connection.
 
-| Function                                       | Returns                                                                                                                               |
-|------------------------------------------------+---------------------------------------------------------------------------------------------------------------------------------------|
-| =(rexel-connections)=                          | The open connections the servers have welcomed.                                                                                       |
-| =(rexel-connection-host CONN)=                 | The label of CONN's server, as =rexel-host= gives it.                                                                                 |
-| =(rexel-connection-ready-p CONN)=              | Non-nil while CONN is open and welcomed.                                                                                              |
-| =(rexel-request CONN METHOD PAYLOAD CALLBACK)= | Calls METHOD of Rex's control API; CALLBACK receives the result and the error, one of them =nil=.                                     |
-| =(rexel-show-block CONN SESSION-ID BLOCK-ID)=  | Shows the block in the selected window, attaching CONN to its session first if needed; returns the buffer, or =nil= when it attaches. |
+| Function                                                      | Returns                                                                                                                                                                                    |
+|---------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| =(rexel-connections)=                                         | The open connections the servers have welcomed.                                                                                                                                            |
+| =(rexel-connection-host CONN)=                                | The label of CONN's server, as =rexel-host= gives it.                                                                                                                                      |
+| =(rexel-connection-ready-p CONN)=                             | Non-nil while CONN is open and welcomed.                                                                                                                                                   |
+| =(rexel-request CONN METHOD PAYLOAD CALLBACK)=                | Calls METHOD of Rex's control API; CALLBACK receives the result and the error, one of them =nil=.                                                                                          |
+| =(rexel-request-in-session CONN SID METHOD PAYLOAD CALLBACK)= | Like =rexel-request= for a request about session SID, which the server takes only from an attached connection; attaches CONN if needed and leaves it attached until the connection closes. |
+| =(rexel-show-block CONN SESSION-ID BLOCK-ID)=                 | Shows the block in the selected window, attaching CONN to its session first if needed; returns the buffer, or =nil= when it attaches.                                                      |
 
 * Customization
 
